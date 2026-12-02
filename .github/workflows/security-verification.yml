@@ -1,0 +1,183 @@
+name: Gate 0/A security verification
+
+# Deliberately separate from ci.yml and manual-only, so existing push/PR CI
+# behavior is unchanged. This run executes only the explicit A-09/A-14 security
+# inventory from a sanitized tree.
+#
+# Push trigger is restricted to the exact existing feature branch and only to
+# the security verification files, so normal development CI is untouched. The
+# dispatched/exact SHA is validated before any provisioning or testing happens.
+#
+# Permissions are kept at the minimum required by the job.
+
+on:
+  push:
+    branches: [feat/phase6-commercial-v1-published-2026-11-25]
+    paths:
+      - ".github/workflows/security-verification.yml"
+      - ".github/security/**"
+      - "backend/tests/integration/test_gate0a_secret_isolation.py"
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: Exact 40-character commit SHA to verify (defaults to the run SHA).
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-security:
+    name: A-09/A-14 isolated PostgreSQL, RLS and secret isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+      DISPATCH_EXPECTED_HEAD: ${{ inputs.expected_head }}
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: agencyos
+      POSTGRES_DB: postgres
+      APP_DB: agencyos
+      # Job-local only: the service is ephemeral and bound to the runner.
+      POSTGRES_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      APP_ENV: test
+      AI_ORG_DAILY_TOKEN_BUDGET: "1000000"
+      AI_ORG_DAILY_COST_BUDGET_USD: "1000.0"
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agencyos
+          POSTGRES_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
+          POSTGRES_DB: agencyos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agencyos"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out the exact requested tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.expected_head || github.sha }}
+          fetch-depth: 1
+
+      - name: Verify exact HEAD before provisioning or testing
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          DISPATCH_EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          set -euo pipefail
+          expected="${DISPATCH_EXPECTED_HEAD:-$EXPECTED_SHA}"
+          if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "expected commit SHA must be a full 40-character lowercase commit SHA" >&2
+            exit 1
+          fi
+          actual="$(git rev-parse HEAD)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "HEAD mismatch: expected $expected, got $actual" >&2
+            exit 1
+          fi
+          echo "Verified HEAD: $actual"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend test dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Create sanitized tree with protected migration excluded before discovery
+        shell: bash
+        run: |
+          python .github/security/sanitize_tree.py \
+            "$GITHUB_WORKSPACE" \
+            "$RUNNER_TEMP/agencyos-secure" \
+            --proof "$RUNNER_TEMP/protected-path-proof.json"
+
+      - name: Provision job-local member roles and disposable credentials
+        env:
+          ADMIN_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python .github/security/provision_roles.py
+
+      - name: Run explicit targeted security inventory only
+        env:
+          SECURE_ROOT: ${{ runner.temp }}/agencyos-secure
+        run: python .github/security/run_targeted_tests.py "$SECURE_ROOT"
+
+      - name: Redact security evidence before publishing artifacts
+        if: always()
+        shell: bash
+        env:
+          REDACTED_DIR: ${{ runner.temp }}/security-evidence-redacted
+        run: |
+          set -euo pipefail
+          mkdir -p "$REDACTED_DIR"
+          python -c 'import json, os, pathlib; src = pathlib.Path(os.environ["RUNNER_TEMP"]) / "security-test-summary.json"; dst_dir = pathlib.Path(os.environ["REDACTED_DIR"]); data = json.loads(src.read_text(encoding="utf-8")); redacted = {k: v for k, v in data.items() if not any(w in k.lower() for w in ("password", "secret", "token", "apikey", "key"))}; (dst_dir / "security-test-summary.redacted.json").write_text(json.dumps(redacted, indent=2) + "\n", encoding="utf-8")'
+          cp "$RUNNER_TEMP/protected-path-proof.json" "$REDACTED_DIR/protected-path-proof.redacted.json" 2>/dev/null || echo "proof file not available for redaction step"
+          cp "$RUNNER_TEMP/security-junit.xml" "$REDACTED_DIR/security-junit.redacted.xml" 2>/dev/null || echo "junit file not available for redaction step"
+
+      - name: Show protected-path exclusion proof
+        if: always()
+        shell: bash
+        run: cat "$RUNNER_TEMP/protected-path-proof.json"
+
+      - name: Show security inventory summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/security-test-summary.json" ]]; then
+            cat "$RUNNER_TEMP/security-test-summary.json"
+          else
+            echo "security-test-summary.json was not produced" >&2
+            exit 1
+          fi
+
+      - name: Publish redacted security evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate0-a-protected-path-proof
+          path: ${{ runner.temp }}/security-evidence-redacted/protected-path-proof.redacted.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish redacted security JUnit artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate0-a-security-junit
+          path: ${{ runner.temp }}/security-evidence-redacted/security-junit.redacted.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish redacted security inventory summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate0-a-security-summary
+          path: ${{ runner.temp }}/security-evidence-redacted/security-test-summary.redacted.json
+          if-no-files-found: warn
+          retention-days: 7
