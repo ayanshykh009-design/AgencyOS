@@ -314,3 +314,76 @@ def test_enforce_flags_forbidden_stage2_probe_execution() -> None:
     problems = runner._enforce(parsed, config)
     assert any("forbidden test executed for this stage" in problem for problem in problems)
     assert any("inventory file mismatch" in problem for problem in problems)
+
+
+def _a17_clean_parsed() -> dict[str, object]:
+    runner = _load_runner()
+    config = runner._resolve_stage("a17")
+    module_nodes = dict(config["module_expected_nodes"])  # type: ignore[arg-type]
+    node_ids: list[str] = []
+    files: dict[str, int] = {}
+    for module, nodes in module_nodes.items():
+        node_ids.extend(nodes)
+        files[module] = len(nodes)
+    node_ids.extend(config["expected_nodes"])  # type: ignore[arg-type]
+    files["tests/integration/test_m11_ai_run.py"] = 1
+    return _make_parsed(
+        total=len(node_ids),
+        files=files,
+        node_ids=node_ids,
+        ai_run_matches=1,
+        pytest_exit_code=0,
+    )
+
+
+def test_stage_a17_inventory_configuration() -> None:
+    runner = _load_runner()
+    config = runner._resolve_stage("a17")
+    assert config["stage"] == "a17"
+    assert config["expected_total"] == 34
+    assert config["ai_run_allowed"] is True
+    assert config["ai_run_required_count"] == 1
+    assert config["forbidden_nodes"] == []
+    assert set(config["expected_files"]) == {  # type: ignore[arg-type]
+        "tests/integration/test_tenant_isolation_rls.py",
+        "tests/integration/test_gate0a_secret_isolation.py",
+        "tests/integration/test_m11_ai_run.py",
+        "tests/integration/test_outreach_authorization.py",
+        "tests/integration/test_resend_cooldown_redis.py",
+    }
+    module_nodes = config["module_expected_nodes"]  # type: ignore[assignment]
+    assert len(module_nodes["tests/integration/test_tenant_isolation_rls.py"]) == 11
+    assert len(module_nodes["tests/integration/test_gate0a_secret_isolation.py"]) == 4
+    assert len(module_nodes["tests/integration/test_outreach_authorization.py"]) == 12
+    assert len(module_nodes["tests/integration/test_resend_cooldown_redis.py"]) == 6
+    for module, nodes in module_nodes.items():
+        for node in nodes:
+            assert node.startswith(f"{module}::test_")
+
+
+def test_enforce_passes_for_complete_a17_inventory() -> None:
+    runner = _load_runner()
+    config = runner._resolve_stage("a17")
+    problems = runner._enforce(_a17_clean_parsed(), config)
+    assert problems == []
+
+
+def test_enforce_flags_missing_a17_rls_node() -> None:
+    runner = _load_runner()
+    config = runner._resolve_stage("a17")
+    parsed = _a17_clean_parsed()
+    module = "tests/integration/test_tenant_isolation_rls.py"
+    removed = f"{module}::test_guc_does_not_leak_across_connections"
+    parsed["node_ids"] = [
+        node for node in parsed["node_ids"] if node != removed  # type: ignore[union-attr]
+    ]
+    parsed["total"] = int(parsed["total"]) - 1
+    files = dict(parsed["files"])  # type: ignore[arg-type]
+    files[module] -= 1
+    parsed["files"] = files
+    problems = runner._enforce(parsed, config)
+    assert any(
+        "expected exactly one execution of" in problem and removed in problem
+        for problem in problems
+    )
+    assert any("expected 34" in problem for problem in problems)

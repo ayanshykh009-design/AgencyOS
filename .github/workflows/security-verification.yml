@@ -1,8 +1,8 @@
 name: Gate 0/A security verification
 
 # Deliberately separate from ci.yml and manual-only, so existing push/PR CI
-# behavior is unchanged. This run executes only the explicit A-09/A-14 security
-# inventory from a sanitized tree.
+# behavior is unchanged. This run executes only the explicit A-09/A-14/A-17
+# security inventory from a sanitized tree.
 #
 # Push trigger is restricted to the exact existing feature branch and only to
 # the security verification files, so normal development CI is untouched. The
@@ -29,13 +29,22 @@ on:
         required: false
         default: ""
         type: string
+      stage:
+        description: Security stage to execute (a09, a14 or a17; defaults to a17).
+        required: false
+        default: a17
+        type: choice
+        options:
+          - a17
+          - a14
+          - a09
 
 permissions:
   contents: read
 
 jobs:
   isolated-security:
-    name: A-09/A-14 isolated PostgreSQL, RLS and secret isolation
+    name: A-09/A-14/A-17 isolated PostgreSQL, RLS and secret isolation
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -164,7 +173,7 @@ jobs:
       - name: Run explicit targeted security inventory only
         env:
           SECURE_ROOT: ${{ runner.temp }}/agencyos-secure
-        run: python .github/security/run_targeted_tests.py --stage a14 "$SECURE_ROOT"
+        run: python .github/security/run_targeted_tests.py --stage "${{ inputs.stage || 'a17' }}" "$SECURE_ROOT"
 
       - name: Redact security evidence before publishing artifacts
         if: always()

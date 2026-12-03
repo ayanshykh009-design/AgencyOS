@@ -8,6 +8,8 @@ Stage selection:
 * ``--stage a09`` -> A-09 inventory (tenant isolation + member login probes).
 * ``--stage a14`` -> A-14 inventory (AI run isolation, outreach authorization,
   Redis cooldown and credential secret isolation).
+* ``--stage a17`` -> A-17 per-batch acceptance inventory (the union of the
+  documented A-09 and A-14 runtime limbs).
 
 The JUnit report is parsed afterwards to prove that the selected inventory's
 expected files/nodes executed correctly, that nothing was skipped (a skipped
@@ -103,6 +105,37 @@ RESEND_MODULE_EXPECTED_NODES = [
     "test_unreachable_store_raises_instead_of_failing_open"),
 ]
 
+A09_MODULE_EXPECTED_NODES = [
+    f"{A09_MODULE}::{name}"
+    for name in [
+        "test_0033_roles_exist_with_expected_attributes",
+        "test_owner_connection_unaffected_without_tenant_context",
+        "test_app_role_sees_nothing_without_tenant_context",
+        "test_app_role_sees_only_guc_tenant",
+        "test_cross_org_insert_rejected_same_org_insert_allowed",
+        "test_cross_org_update_and_delete_are_invisible",
+        "test_worker_role_bypasses_rls_and_sees_all_tenants",
+        "test_definer_lookups_see_through_rls_without_tenant_context",
+        "test_tenant_org_id_semantics",
+        "test_guc_does_not_leak_across_connections",
+        "test_async_auth_flow_enforced_by_rls",
+    ]
+]
+
+GATE0A_MODULE_EXPECTED_NODES = [
+    MEMBER_NODE,
+    MEMBER_TENANT_NODE,
+    SERVICE_NODE,
+    WORKER_NODE,
+]
+
+# A-17 is the aggregate per-batch acceptance criterion. The documented
+# runtime-testable limbs (verified endpoints/permissions plus no
+# secret/cross-tenant leakage) are the exact A-09 and A-14 inventories, so the
+# Stage 3 stage executes their union: 11 RLS + 4 credential + 1 AI-run + 12
+# outreach + 6 Redis = 34 testcases.
+A17_EXPECTED_TOTAL = 34
+
 A09_EXPECTED_FILES = {A09_MODULE, GATE0A_MODULE}
 
 A14_EXPECTED_FILES = {
@@ -155,6 +188,38 @@ SECURITY_STAGES: dict[str, dict[str, object]] = {
         "expected_total": A14_EXPECTED_TOTAL,
         # Stage 2 must never execute the Stage 1 A-09 login/worker probes.
         "forbidden_nodes": [MEMBER_NODE, WORKER_NODE],
+        "ai_run_allowed": True,
+        "ai_run_required_count": 1,
+    },
+    "a17": {
+        "targets": [
+            A09_MODULE,
+            MEMBER_NODE,
+            WORKER_NODE,
+            M11_AI_RUN_NODE,
+            OUTREACH_MODULE,
+            RESEND_MODULE,
+            MEMBER_TENANT_NODE,
+            SERVICE_NODE,
+        ],
+        "expected_files": {
+            A09_MODULE,
+            GATE0A_MODULE,
+            M11_MODULE,
+            OUTREACH_MODULE,
+            RESEND_MODULE,
+        },
+        "module_expected_nodes": {
+            A09_MODULE: list(A09_MODULE_EXPECTED_NODES),
+            GATE0A_MODULE: list(GATE0A_MODULE_EXPECTED_NODES),
+            OUTREACH_MODULE: list(OUTREACH_MODULE_EXPECTED_NODES),
+            RESEND_MODULE: list(RESEND_MODULE_EXPECTED_NODES),
+        },
+        "expected_nodes": [M11_AI_RUN_NODE],
+        "expected_total": A17_EXPECTED_TOTAL,
+        # Stage 3 is the union of the documented A-09 and A-14 runtime limbs;
+        # no documented node is forbidden.
+        "forbidden_nodes": [],
         "ai_run_allowed": True,
         "ai_run_required_count": 1,
     },
