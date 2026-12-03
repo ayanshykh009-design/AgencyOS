@@ -117,6 +117,14 @@ jobs:
             "$RUNNER_TEMP/agencyos-secure" \
             --proof "$RUNNER_TEMP/protected-path-proof.json"
 
+      - name: Register ephemeral credential masking
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          echo "::add-mask::$TEST_REDIS_URL"
+
       - name: Provision job-local member roles and disposable credentials
         env:
           ADMIN_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
@@ -126,14 +134,6 @@ jobs:
         env:
           SECURE_ROOT: ${{ runner.temp }}/agencyos-secure
         run: python .github/security/run_targeted_tests.py --stage a14 "$SECURE_ROOT"
-
-      - name: Register ephemeral credential masking
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "::add-mask::$POSTGRES_PASSWORD"
-          echo "::add-mask::$TEST_REDIS_URL"
 
       - name: Redact security evidence before publishing artifacts
         if: always()

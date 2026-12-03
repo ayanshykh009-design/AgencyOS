@@ -5,8 +5,8 @@ The target list is explicit: no directory-wide discovery and no full-suite run.
 
 Stage selection:
 
-* ``--stage a09``  -> A-09 inventory (tenant isolation + member login probes).
-* ``--stage a14``  -> A-14 inventory (AI run isolation, outreach authorization,
+* ``--stage a09`` -> A-09 inventory (tenant isolation + member login probes).
+* ``--stage a14`` -> A-14 inventory (AI run isolation, outreach authorization,
   Redis cooldown and credential secret isolation).
 
 The JUnit report is parsed afterwards to prove that the selected inventory's
@@ -33,8 +33,14 @@ WORKER_NODE = (
     "test_worker_login_role_resolves_to_the_bypassing_group"
 )
 
+A09_MODULE = "tests/integration/test_tenant_isolation_rls.py"
+GATE0A_MODULE = "tests/integration/test_gate0a_secret_isolation.py"
+M11_MODULE = "tests/integration/test_m11_ai_run.py"
+OUTREACH_MODULE = "tests/integration/test_outreach_authorization.py"
+RESEND_MODULE = "tests/integration/test_resend_cooldown_redis.py"
+
 A09_TARGETS = [
-    "tests/integration/test_tenant_isolation_rls.py",
+    A09_MODULE,
     MEMBER_NODE,
     WORKER_NODE,
 ]
@@ -48,46 +54,74 @@ SERVICE_NODE = (
     "test_service_secret_access_is_tenant_scoped"
 )
 
+M11_AI_RUN_NODE = f"{M11_MODULE}::test_ai_run_isolated_by_organization"
+
 A14_TARGETS = [
-    "tests/integration/test_m11_ai_run.py::test_ai_run_isolated_by_organization",
-    "tests/integration/test_outreach_authorization.py",
-    "tests/integration/test_resend_cooldown_redis.py",
+    M11_AI_RUN_NODE,
+    OUTREACH_MODULE,
+    RESEND_MODULE,
     MEMBER_TENANT_NODE,
     SERVICE_NODE,
 ]
 
-A09_EXPECTED_FILES = {
-    "tests/integration/test_tenant_isolation_rls.py",
-    "tests/integration/test_gate0a_secret_isolation.py",
-}
+A09_EXPECTED_FILES = {A09_MODULE, GATE0A_MODULE}
 
-A14_EXPECTED_FILES = {
-    "tests/integration/test_m11_ai_run.py",
-    "tests/integration/test_outreach_authorization.py",
-    "tests/integration/test_resend_cooldown_redis.py",
-    "tests/integration/test_gate0a_secret_isolation.py",
-}
+A14_EXPECTED_FILES = {M11_MODULE, OUTREACH_MODULE, RESEND_MODULE, GATE0A_MODULE}
 
 A09_EXPECTED_NODES = [
-    (
-        "tests/integration/test_tenant_isolation_rls.py::"
-        "test_0033_roles_exist_with_expected_attributes"
-    ),
+    f"{A09_MODULE}::test_0033_roles_exist_with_expected_attributes",
     MEMBER_NODE,
     WORKER_NODE,
 ]
 
+OUTREACH_MODULE_EXPECTED_NODES = [
+    f"{OUTREACH_MODULE}::test_viewer_writes_are_rejected_without_side_effects",
+    f"{OUTREACH_MODULE}::test_viewer_cannot_mutate_existing_rows",
+    f"{OUTREACH_MODULE}::test_authorized_roles_can_write_outreach_records",
+    f"{OUTREACH_MODULE}::test_viewer_keeps_read_access",
+    f"{OUTREACH_MODULE}::test_cross_tenant_updates_are_not_possible",
+    f"{OUTREACH_MODULE}::test_admin_only_writes_stay_admin_only",
+]
+
+RESEND_MODULE_EXPECTED_NODES = [
+    f"{RESEND_MODULE}::test_two_instances_share_one_window",
+    f"{RESEND_MODULE}::test_concurrent_reservations_have_exactly_one_winner",
+    f"{RESEND_MODULE}::test_expiry_allows_another_attempt",
+    f"{RESEND_MODULE}::test_normalized_forms_share_one_key",
+    f"{RESEND_MODULE}::test_redis_keys_never_contain_the_raw_address",
+    f"{RESEND_MODULE}::test_unreachable_store_raises_instead_of_failing_open",
+]
+
 A14_EXPECTED_NODES = [
-    "tests/integration/test_m11_ai_run.py::test_ai_run_isolated_by_organization",
-    "tests/integration/test_outreach_authorization.py",
-    "tests/integration/test_resend_cooldown_redis.py",
+    M11_AI_RUN_NODE,
     MEMBER_TENANT_NODE,
     SERVICE_NODE,
 ]
 
-AI_RUN_FILE = "tests/integration/test_m11_ai_run.py"
-AI_RUN_NODE = "test_ai_run_isolated_by_organization"
-AI_RUN_NODE_ID = f"{AI_RUN_FILE}::{AI_RUN_NODE}"
+SECURITY_STAGES: dict[str, dict[str, object]] = {
+    "a09": {
+        "targets": list(A09_TARGETS),
+        "expected_files": set(A09_EXPECTED_FILES),
+        "module_expected_nodes": {},
+        "expected_nodes": list(A09_EXPECTED_NODES),
+        # A-14-only secret-isolation nodes must not run inside the A-09 stage.
+        "forbidden_nodes": [MEMBER_TENANT_NODE, SERVICE_NODE],
+        "ai_run_allowed": False,
+        "ai_run_required_count": 0,
+    },
+    "a14": {
+        "targets": list(A14_TARGETS),
+        "expected_files": set(A14_EXPECTED_FILES),
+        "module_expected_nodes": {
+            OUTREACH_MODULE: list(OUTREACH_MODULE_EXPECTED_NODES),
+            RESEND_MODULE: list(RESEND_MODULE_EXPECTED_NODES),
+        },
+        "expected_nodes": list(A14_EXPECTED_NODES),
+        "forbidden_nodes": [MEMBER_NODE, WORKER_NODE],
+        "ai_run_allowed": True,
+        "ai_run_required_count": 1,
+    },
+}
 
 
 def _module_file_from_classname(classname: str) -> str | None:
@@ -131,7 +165,10 @@ def _parse_junit(path: Path) -> dict[str, object]:
         node_id = f"{file_attr}::{name}"
         node_ids.append(node_id)
 
-        if file_attr == AI_RUN_FILE and (name == AI_RUN_NODE or name.startswith(AI_RUN_NODE)):
+        if file_attr == M11_MODULE and (
+            name == "test_ai_run_isolated_by_organization"
+            or name.startswith("test_ai_run_isolated_by_organization")
+        ):
             ai_run_matches += 1
             ai_run_ids.add(node_id)
         if case.find("skipped") is not None:
@@ -155,36 +192,100 @@ def _parse_junit(path: Path) -> dict[str, object]:
 
 def _resolve_stage(stage: str) -> dict[str, object]:
     """Resolve the strict inventory configuration for a security stage."""
-    if stage == "a09":
-        return {
-            "stage": "a09",
-            "targets": list(A09_TARGETS),
-            "expected_files": A09_EXPECTED_FILES,
-            "expected_nodes": list(A09_EXPECTED_NODES),
-            "ai_run_allowed": False,
-        }
-    if stage == "a14":
-        return {
-            "stage": "a14",
-            "targets": list(A14_TARGETS),
-            "expected_files": A14_EXPECTED_FILES,
-            "expected_nodes": list(A14_EXPECTED_NODES),
-            "ai_run_allowed": True,
-        }
-    raise ValueError(f"unknown security stage: {stage}")
+    if stage not in SECURITY_STAGES:
+        raise ValueError(f"unknown security stage: {stage}")
+    config = SECURITY_STAGES[stage]
+    return {
+        "stage": stage,
+        "targets": list(config["targets"]),  # type: ignore[arg-type]
+        "expected_files": set(config["expected_files"]),  # type: ignore[arg-type]
+        "module_expected_nodes": dict(config["module_expected_nodes"]),  # type: ignore[arg-type]
+        "expected_nodes": list(config["expected_nodes"]),  # type: ignore[arg-type]
+        "forbidden_nodes": list(config["forbidden_nodes"]),  # type: ignore[arg-type]
+        "ai_run_allowed": bool(config["ai_run_allowed"]),
+        "ai_run_required_count": int(config["ai_run_required_count"]),  # type: ignore[arg-type]
+    }
+
+
+def _enforce(parsed: dict[str, object], config: dict[str, object]) -> list[str]:
+    """Return a list of enforcement problems for a parsed JUnit result."""
+    problems: list[str] = []
+
+    pytest_exit_code = parsed.get("pytest_exit_code")
+    if pytest_exit_code != 0:
+        problems.append(f"pytest exited with {pytest_exit_code}")
+
+    files = parsed.get("files") or {}
+    expected_files = set(config["expected_files"])  # type: ignore[arg-type]
+    if set(files) != expected_files:
+        missing = sorted(expected_files - set(files))
+        unexpected = sorted(set(files) - expected_files)
+        problems.append(f"inventory file mismatch (missing={missing}, unexpected={unexpected})")
+    for expected in sorted(expected_files):
+        if files.get(expected, 0) < 1:  # type: ignore[union-attr]
+            problems.append(f"no tests executed for {expected}")
+
+    node_ids = list(parsed.get("node_ids") or [])  # type: ignore[arg-type]
+    module_expected_nodes = dict(config.get("module_expected_nodes") or {})
+    for module, expected_nodes in sorted(module_expected_nodes.items()):
+        expected_set = set(expected_nodes)
+        executed = sorted(
+            {n for n in node_ids if str(n).split("::", 1)[0] == module}
+        )
+        for node in executed:
+            if node not in expected_set:
+                problems.append(f"unexpected test executed in {module}: {node}")
+        for node in expected_nodes:
+            if node_ids.count(node) != 1:
+                problems.append(
+                    f"expected exactly one execution of {node}, saw {node_ids.count(node)}"
+                )
+
+    expected_nodes = list(config["expected_nodes"])  # type: ignore[arg-type]
+    for node in expected_nodes:
+        if node_ids.count(node) != 1:
+            problems.append(f"expected exactly one execution of {node}, saw {node_ids.count(node)}")
+
+    for node in list(config.get("forbidden_nodes") or []):  # type: ignore[arg-type]
+        if node in node_ids:
+            problems.append(f"forbidden test executed for this stage: {node}")
+
+    ai_run_matches = int(parsed.get("ai_run_matches") or 0)
+    if bool(config["ai_run_allowed"]):
+        required_ai_run_count = int(config["ai_run_required_count"])
+        if ai_run_matches != required_ai_run_count:
+            message = (
+                f"expected {required_ai_run_count} AI-run isolation "
+                f"executions, saw {ai_run_matches}"
+            )
+            problems.append(message)
+    elif ai_run_matches != 0:
+        problems.append(
+            "stage must not execute the AI-run isolation node; "
+            f"found {ai_run_matches}"
+        )
+
+    skipped = list(parsed.get("skipped") or [])  # type: ignore[arg-type]
+    if skipped:
+        problems.append(f"security tests were skipped: {skipped}")
+    failures = list(parsed.get("failures") or [])  # type: ignore[arg-type]
+    if failures:
+        problems.append(f"failed tests: {failures}")
+    errors = list(parsed.get("errors") or [])  # type: ignore[arg-type]
+    if errors:
+        problems.append(f"errored tests: {errors}")
+
+    return problems
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=["a09", "a14"], default="a14")
+    parser.add_argument("--stage", choices=sorted(SECURITY_STAGES), default="a14")
     parser.add_argument("secure_root", type=Path)
     args = parser.parse_args(argv)
 
     config = _resolve_stage(args.stage)
     targets = list(config["targets"])  # type: ignore[arg-type]
-    expected_files = set(config["expected_files"])  # type: ignore[arg-type]
-    expected_nodes = list(config["expected_nodes"])  # type: ignore[union-attr]
-    ai_run_allowed = bool(config["ai_run_allowed"])
 
     secure_root = args.secure_root.resolve()
     backend = secure_root / "backend"
@@ -232,51 +333,19 @@ def main(argv: list[str]) -> int:
         return 1
 
     parsed = _parse_junit(junit)
-    files = parsed["files"]  # type: ignore[assignment]
-    node_ids = parsed["node_ids"]  # type: ignore[assignment]
-    problems: list[str] = []
-
-    if completed.returncode != 0:
-        problems.append(f"pytest exited with {completed.returncode}")
-    if set(files) != expected_files:
-        missing = sorted(expected_files - set(files))
-        unexpected = sorted(set(files) - expected_files)
-        problems.append(f"inventory file mismatch (missing={missing}, unexpected={unexpected})")
-    for expected in sorted(expected_files):
-        if files.get(expected, 0) < 1:
-            problems.append(f"no tests executed for {expected}")
-    for node_id in expected_nodes:
-        if node_ids.count(node_id) != 1:
-            problems.append(
-                f"expected exactly one execution of {node_id}, saw {node_ids.count(node_id)}"
-            )
-    if ai_run_allowed and parsed["ai_run_matches"] != 1:
-        problems.append(
-            "expected exactly one AI-run isolation execution for stage a14, saw "
-            f"{parsed['ai_run_matches']} in {parsed['ai_run_ids']}"
-        )
-    if not ai_run_allowed and parsed["ai_run_matches"] != 0:
-        problems.append(
-            f"stage {args.stage} must not execute the AI-run isolation node; "
-            f"found {parsed['ai_run_matches']} in {parsed['ai_run_ids']}"
-        )
-    if parsed["skipped"]:
-        problems.append(f"security tests were skipped: {parsed['skipped']}")
-    if parsed["failures"]:
-        problems.append(f"failed tests: {parsed['failures']}")
-    if parsed["errors"]:
-        problems.append(f"errored tests: {parsed['errors']}")
+    parsed["pytest_exit_code"] = completed.returncode
+    problems = _enforce(parsed, config)
 
     summary = {
         "stage": args.stage,
         "inventory": targets,
-        "total_testcases": parsed["total"],
-        "per_file": files,
-        "ai_run_matches": parsed["ai_run_matches"],
-        "ai_run_ids": parsed["ai_run_ids"],
-        "skipped": parsed["skipped"],
-        "failures": parsed["failures"],
-        "errors": parsed["errors"],
+        "total_testcases": parsed.get("total"),
+        "per_file": parsed.get("files"),
+        "ai_run_matches": parsed.get("ai_run_matches"),
+        "ai_run_ids": parsed.get("ai_run_ids"),
+        "skipped": parsed.get("skipped"),
+        "failures": parsed.get("failures"),
+        "errors": parsed.get("errors"),
         "pytest_exit_code": completed.returncode,
         "problems": problems,
     }
