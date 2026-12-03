@@ -194,6 +194,10 @@ def main() -> int:
         }
     )
 
+    print(f"::add-mask::{api_password}")
+    print(f"::add-mask::{workers_password}")
+    print(f"::add-mask::{credentials_key}")
+    print(f"::add-mask::{admin_password}")
     print(
         "Provisioned job-local roles: "
         f"{APP_LOGIN} -> {APP_GROUP}; {WORKER_LOGIN} -> {WORKER_GROUP}"
