@@ -2,14 +2,21 @@
 """Run ONLY the Gate 0/A security inventory from the sanitized tree.
 
 The target list is explicit: no directory-wide discovery and no full-suite run.
-The JUnit report is parsed afterwards to prove that every expected file ran at
-least one test, that the exact AI-run isolation node did NOT run in the
-A-09-only inventory, and that nothing was skipped (a skipped security test is
-not evidence).
+
+Stage selection:
+
+* ``--stage a09``  -> A-09 inventory (tenant isolation + member login probes).
+* ``--stage a14``  -> A-14 inventory (AI run isolation, outreach authorization,
+  Redis cooldown and credential secret isolation).
+
+The JUnit report is parsed afterwards to prove that the selected inventory's
+expected files/nodes executed correctly, that nothing was skipped (a skipped
+security test is not evidence), and that the run stayed within the stage.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -26,18 +33,57 @@ WORKER_NODE = (
     "test_worker_login_role_resolves_to_the_bypassing_group"
 )
 
-TARGETS = [
+A09_TARGETS = [
     "tests/integration/test_tenant_isolation_rls.py",
     MEMBER_NODE,
     WORKER_NODE,
 ]
 
-EXPECTED_FILES = {
+MEMBER_TENANT_NODE = (
+    "tests/integration/test_gate0a_secret_isolation.py::"
+    "test_member_role_sees_only_the_active_tenant_credentials"
+)
+SERVICE_NODE = (
+    "tests/integration/test_gate0a_secret_isolation.py::"
+    "test_service_secret_access_is_tenant_scoped"
+)
+
+A14_TARGETS = [
+    "tests/integration/test_m11_ai_run.py::test_ai_run_isolated_by_organization",
+    "tests/integration/test_outreach_authorization.py",
+    "tests/integration/test_resend_cooldown_redis.py",
+    MEMBER_TENANT_NODE,
+    SERVICE_NODE,
+]
+
+A09_EXPECTED_FILES = {
     "tests/integration/test_tenant_isolation_rls.py",
     "tests/integration/test_gate0a_secret_isolation.py",
 }
 
-EXACT_NODES = [MEMBER_NODE, WORKER_NODE]
+A14_EXPECTED_FILES = {
+    "tests/integration/test_m11_ai_run.py",
+    "tests/integration/test_outreach_authorization.py",
+    "tests/integration/test_resend_cooldown_redis.py",
+    "tests/integration/test_gate0a_secret_isolation.py",
+}
+
+A09_EXPECTED_NODES = [
+    (
+        "tests/integration/test_tenant_isolation_rls.py::"
+        "test_0033_roles_exist_with_expected_attributes"
+    ),
+    MEMBER_NODE,
+    WORKER_NODE,
+]
+
+A14_EXPECTED_NODES = [
+    "tests/integration/test_m11_ai_run.py::test_ai_run_isolated_by_organization",
+    "tests/integration/test_outreach_authorization.py",
+    "tests/integration/test_resend_cooldown_redis.py",
+    MEMBER_TENANT_NODE,
+    SERVICE_NODE,
+]
 
 AI_RUN_FILE = "tests/integration/test_m11_ai_run.py"
 AI_RUN_NODE = "test_ai_run_isolated_by_organization"
@@ -107,12 +153,40 @@ def _parse_junit(path: Path) -> dict[str, object]:
     }
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: run_targeted_tests.py <sanitized-root>", file=sys.stderr)
-        return 2
+def _resolve_stage(stage: str) -> dict[str, object]:
+    """Resolve the strict inventory configuration for a security stage."""
+    if stage == "a09":
+        return {
+            "stage": "a09",
+            "targets": list(A09_TARGETS),
+            "expected_files": A09_EXPECTED_FILES,
+            "expected_nodes": list(A09_EXPECTED_NODES),
+            "ai_run_allowed": False,
+        }
+    if stage == "a14":
+        return {
+            "stage": "a14",
+            "targets": list(A14_TARGETS),
+            "expected_files": A14_EXPECTED_FILES,
+            "expected_nodes": list(A14_EXPECTED_NODES),
+            "ai_run_allowed": True,
+        }
+    raise ValueError(f"unknown security stage: {stage}")
 
-    secure_root = Path(argv[1]).resolve()
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", choices=["a09", "a14"], default="a14")
+    parser.add_argument("secure_root", type=Path)
+    args = parser.parse_args(argv)
+
+    config = _resolve_stage(args.stage)
+    targets = list(config["targets"])  # type: ignore[arg-type]
+    expected_files = set(config["expected_files"])  # type: ignore[arg-type]
+    expected_nodes = list(config["expected_nodes"])  # type: ignore[union-attr]
+    ai_run_allowed = bool(config["ai_run_allowed"])
+
+    secure_root = args.secure_root.resolve()
     backend = secure_root / "backend"
     if not (backend / "tests" / "integration").is_dir():
         print(f"sanitized backend tree is missing: {backend}", file=sys.stderr)
@@ -127,7 +201,7 @@ def main(argv: list[str]) -> int:
         sys.executable,
         "-m",
         "pytest",
-        *TARGETS,
+        *targets,
         "-rA",
         "--tb=short",
         "-p",
@@ -135,8 +209,8 @@ def main(argv: list[str]) -> int:
         f"--junitxml={junit}",
     ]
 
-    print("Running explicit security inventory:")
-    for target in TARGETS:
+    print(f"Running explicit security inventory for stage {args.stage}:")
+    for target in targets:
         print(f"  - {target}")
 
     environment = dict(os.environ)
@@ -164,21 +238,26 @@ def main(argv: list[str]) -> int:
 
     if completed.returncode != 0:
         problems.append(f"pytest exited with {completed.returncode}")
-    if set(files) != EXPECTED_FILES:
-        missing = sorted(EXPECTED_FILES - set(files))
-        unexpected = sorted(set(files) - EXPECTED_FILES)
+    if set(files) != expected_files:
+        missing = sorted(expected_files - set(files))
+        unexpected = sorted(set(files) - expected_files)
         problems.append(f"inventory file mismatch (missing={missing}, unexpected={unexpected})")
-    for expected in sorted(EXPECTED_FILES):
+    for expected in sorted(expected_files):
         if files.get(expected, 0) < 1:
             problems.append(f"no tests executed for {expected}")
-    for node_id in EXACT_NODES:
+    for node_id in expected_nodes:
         if node_ids.count(node_id) != 1:
             problems.append(
                 f"expected exactly one execution of {node_id}, saw {node_ids.count(node_id)}"
             )
-    if parsed["ai_run_matches"] != 0:
+    if ai_run_allowed and parsed["ai_run_matches"] != 1:
         problems.append(
-            "A-09-only inventory must not execute the AI-run isolation node; "
+            "expected exactly one AI-run isolation execution for stage a14, saw "
+            f"{parsed['ai_run_matches']} in {parsed['ai_run_ids']}"
+        )
+    if not ai_run_allowed and parsed["ai_run_matches"] != 0:
+        problems.append(
+            f"stage {args.stage} must not execute the AI-run isolation node; "
             f"found {parsed['ai_run_matches']} in {parsed['ai_run_ids']}"
         )
     if parsed["skipped"]:
@@ -189,7 +268,8 @@ def main(argv: list[str]) -> int:
         problems.append(f"errored tests: {parsed['errors']}")
 
     summary = {
-        "inventory": TARGETS,
+        "stage": args.stage,
+        "inventory": targets,
         "total_testcases": parsed["total"],
         "per_file": files,
         "ai_run_matches": parsed["ai_run_matches"],
@@ -208,9 +288,9 @@ def main(argv: list[str]) -> int:
             print(f"SECURITY VERIFICATION PROBLEM: {problem}", file=sys.stderr)
         return 1
 
-    print("SECURITY INVENTORY OK: all expected files ran, nothing skipped")
+    print(f"SECURITY INVENTORY OK for stage {args.stage}: all expected tests ran, nothing skipped")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main(sys.argv[1:]))

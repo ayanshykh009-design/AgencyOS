@@ -125,7 +125,15 @@ jobs:
       - name: Run explicit targeted security inventory only
         env:
           SECURE_ROOT: ${{ runner.temp }}/agencyos-secure
-        run: python .github/security/run_targeted_tests.py "$SECURE_ROOT"
+        run: python .github/security/run_targeted_tests.py --stage a14 "$SECURE_ROOT"
+
+      - name: Register ephemeral credential masking
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          echo "::add-mask::$TEST_REDIS_URL"
 
       - name: Redact security evidence before publishing artifacts
         if: always()
