@@ -176,9 +176,10 @@ def test_stage_a14_inventory_configuration() -> None:
 
 def _a14_clean_parsed() -> dict[str, object]:
     return _make_parsed(
+        total=21,
         files={
             "tests/integration/test_m11_ai_run.py": 1,
-            "tests/integration/test_outreach_authorization.py": 6,
+            "tests/integration/test_outreach_authorization.py": 12,
             "tests/integration/test_resend_cooldown_redis.py": 6,
             "tests/integration/test_gate0a_secret_isolation.py": 2,
         },
@@ -189,21 +190,33 @@ def _a14_clean_parsed() -> dict[str, object]:
             "tests/integration/test_outreach_authorization.py::"
             "test_viewer_cannot_mutate_existing_rows",
             "tests/integration/test_outreach_authorization.py::"
-            "test_authorized_roles_can_write_outreach_records",
+            "test_authorized_roles_can_write_outreach_records[owner]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_authorized_roles_can_write_outreach_records[admin]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_authorized_roles_can_write_outreach_records[manager]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_authorized_roles_can_write_outreach_records[member]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_authorized_roles_can_write_outreach_records[sales_agent]",
             "tests/integration/test_outreach_authorization.py::"
             "test_viewer_keeps_read_access",
             "tests/integration/test_outreach_authorization.py::"
-            "test_cross_tenant_updates_are_not_possible",
+            "test_cross_tenant_updates_are_not_possible"
+            "[_seed_attempt-/api/v1/outreach/attempts/{id}]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_cross_tenant_updates_are_not_possible"
+            "[_seed_follow_up-/api/v1/outreach/follow-ups/{id}]",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_cross_tenant_updates_are_not_possible"
+            "[_seed_manual_task-/api/v1/outreach/manual/{id}]",
             "tests/integration/test_outreach_authorization.py::"
             "test_admin_only_writes_stay_admin_only",
-            "tests/integration/test_resend_cooldown_redis.py::"
-            "test_two_instances_share_one_window",
+            "tests/integration/test_resend_cooldown_redis.py::test_two_instances_share_one_window",
             "tests/integration/test_resend_cooldown_redis.py::"
             "test_concurrent_reservations_have_exactly_one_winner",
-            "tests/integration/test_resend_cooldown_redis.py::"
-            "test_expiry_allows_another_attempt",
-            "tests/integration/test_resend_cooldown_redis.py::"
-            "test_normalized_forms_share_one_key",
+            "tests/integration/test_resend_cooldown_redis.py::test_expiry_allows_another_attempt",
+            "tests/integration/test_resend_cooldown_redis.py::test_normalized_forms_share_one_key",
             "tests/integration/test_resend_cooldown_redis.py::"
             "test_redis_keys_never_contain_the_raw_address",
             "tests/integration/test_resend_cooldown_redis.py::"
@@ -250,6 +263,35 @@ def test_enforce_flags_missing_expected_node_execution() -> None:
         and "test_admin_only_writes_stay_admin_only" in problem
         for problem in problems
     )
+
+
+def test_enforce_flags_unexpected_variant_and_total_mismatch() -> None:
+    runner = _load_runner()
+    config = runner._resolve_stage("a14")
+    parsed = _make_parsed(
+        files={
+            "tests/integration/test_m11_ai_run.py": 1,
+            "tests/integration/test_outreach_authorization.py": 1,
+            "tests/integration/test_resend_cooldown_redis.py": 0,
+            "tests/integration/test_gate0a_secret_isolation.py": 2,
+        },
+        node_ids=[
+            "tests/integration/test_m11_ai_run.py::test_ai_run_isolated_by_organization",
+            "tests/integration/test_outreach_authorization.py::"
+            "test_authorized_roles_can_write_outreach_records[hacker]",
+            "tests/integration/test_gate0a_secret_isolation.py::"
+            "test_member_role_sees_only_the_active_tenant_credentials",
+            "tests/integration/test_gate0a_secret_isolation.py::"
+            "test_service_secret_access_is_tenant_scoped",
+        ],
+        ai_run_matches=1,
+        pytest_exit_code=0,
+    )
+    problems = runner._enforce(parsed, config)
+    assert any(
+        "unexpected test executed in" in problem for problem in problems
+    )
+    assert any("expected 21" in problem for problem in problems)
 
 
 def test_enforce_flags_forbidden_stage2_probe_execution() -> None:

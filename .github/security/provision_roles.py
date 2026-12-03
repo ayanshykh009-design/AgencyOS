@@ -177,6 +177,13 @@ def main() -> int:
     finally:
         conn.close()
 
+    # Register masking BEFORE the generated credentials are exported through
+    # GITHUB_ENV, so no later step can echo them into the job log.
+    print(f"::add-mask::{admin_password}")
+    print(f"::add-mask::{api_password}")
+    print(f"::add-mask::{workers_password}")
+    print(f"::add-mask::{credentials_key}")
+
     _write_github_env(
         {
             "TEST_POSTGRES_URL": (
@@ -193,11 +200,6 @@ def main() -> int:
             "CREDENTIAL_KEY_VERSION": "1",
         }
     )
-
-    print(f"::add-mask::{admin_password}")
-    print(f"::add-mask::{api_password}")
-    print(f"::add-mask::{workers_password}")
-    print(f"::add-mask::{credentials_key}")
     print(
         "Provisioned job-local roles: "
         f"{APP_LOGIN} -> {APP_GROUP}; {WORKER_LOGIN} -> {WORKER_GROUP}"

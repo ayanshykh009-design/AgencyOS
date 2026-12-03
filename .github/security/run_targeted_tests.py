@@ -12,6 +12,10 @@ Stage selection:
 The JUnit report is parsed afterwards to prove that the selected inventory's
 expected files/nodes executed correctly, that nothing was skipped (a skipped
 security test is not evidence), and that the run stayed within the stage.
+
+Expected node inventories are explicit, including expanded pytest node ids
+(parametrized ids included), so the strict enforcement validates every expected
+test exactly once, rejects unexpected variants and counts the real testcases.
 """
 
 from __future__ import annotations
@@ -56,40 +60,62 @@ SERVICE_NODE = (
 
 M11_AI_RUN_NODE = f"{M11_MODULE}::test_ai_run_isolated_by_organization"
 
-A14_TARGETS = [
-    M11_AI_RUN_NODE,
-    OUTREACH_MODULE,
-    RESEND_MODULE,
-    MEMBER_TENANT_NODE,
-    SERVICE_NODE,
+OUTREACH_MODULE_EXPECTED_NODES = [
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_viewer_writes_are_rejected_without_side_effects"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_viewer_cannot_mutate_existing_rows"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_authorized_roles_can_write_outreach_records[owner]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_authorized_roles_can_write_outreach_records[admin]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_authorized_roles_can_write_outreach_records[manager]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_authorized_roles_can_write_outreach_records[member]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_authorized_roles_can_write_outreach_records[sales_agent]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_viewer_keeps_read_access"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_cross_tenant_updates_are_not_possible"
+    "[_seed_attempt-/api/v1/outreach/attempts/{id}]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_cross_tenant_updates_are_not_possible"
+    "[_seed_follow_up-/api/v1/outreach/follow-ups/{id}]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_cross_tenant_updates_are_not_possible"
+    "[_seed_manual_task-/api/v1/outreach/manual/{id}]"),
+    ("tests/integration/test_outreach_authorization.py::"
+    "test_admin_only_writes_stay_admin_only"),
+]
+
+RESEND_MODULE_EXPECTED_NODES = [
+    "tests/integration/test_resend_cooldown_redis.py::test_two_instances_share_one_window",
+    ("tests/integration/test_resend_cooldown_redis.py::"
+    "test_concurrent_reservations_have_exactly_one_winner"),
+    "tests/integration/test_resend_cooldown_redis.py::test_expiry_allows_another_attempt",
+    ("tests/integration/test_resend_cooldown_redis.py::"
+    "test_normalized_forms_share_one_key"),
+    ("tests/integration/test_resend_cooldown_redis.py::"
+    "test_redis_keys_never_contain_the_raw_address"),
+    ("tests/integration/test_resend_cooldown_redis.py::"
+    "test_unreachable_store_raises_instead_of_failing_open"),
 ]
 
 A09_EXPECTED_FILES = {A09_MODULE, GATE0A_MODULE}
 
-A14_EXPECTED_FILES = {M11_MODULE, OUTREACH_MODULE, RESEND_MODULE, GATE0A_MODULE}
+A14_EXPECTED_FILES = {
+    M11_MODULE,
+    OUTREACH_MODULE,
+    RESEND_MODULE,
+    GATE0A_MODULE,
+}
 
 A09_EXPECTED_NODES = [
     f"{A09_MODULE}::test_0033_roles_exist_with_expected_attributes",
     MEMBER_NODE,
     WORKER_NODE,
-]
-
-OUTREACH_MODULE_EXPECTED_NODES = [
-    f"{OUTREACH_MODULE}::test_viewer_writes_are_rejected_without_side_effects",
-    f"{OUTREACH_MODULE}::test_viewer_cannot_mutate_existing_rows",
-    f"{OUTREACH_MODULE}::test_authorized_roles_can_write_outreach_records",
-    f"{OUTREACH_MODULE}::test_viewer_keeps_read_access",
-    f"{OUTREACH_MODULE}::test_cross_tenant_updates_are_not_possible",
-    f"{OUTREACH_MODULE}::test_admin_only_writes_stay_admin_only",
-]
-
-RESEND_MODULE_EXPECTED_NODES = [
-    f"{RESEND_MODULE}::test_two_instances_share_one_window",
-    f"{RESEND_MODULE}::test_concurrent_reservations_have_exactly_one_winner",
-    f"{RESEND_MODULE}::test_expiry_allows_another_attempt",
-    f"{RESEND_MODULE}::test_normalized_forms_share_one_key",
-    f"{RESEND_MODULE}::test_redis_keys_never_contain_the_raw_address",
-    f"{RESEND_MODULE}::test_unreachable_store_raises_instead_of_failing_open",
 ]
 
 A14_EXPECTED_NODES = [
@@ -98,25 +124,36 @@ A14_EXPECTED_NODES = [
     SERVICE_NODE,
 ]
 
+A14_EXPECTED_TOTAL = 21
+
 SECURITY_STAGES: dict[str, dict[str, object]] = {
     "a09": {
         "targets": list(A09_TARGETS),
         "expected_files": set(A09_EXPECTED_FILES),
         "module_expected_nodes": {},
         "expected_nodes": list(A09_EXPECTED_NODES),
+        "expected_total": None,
         # A-14-only secret-isolation nodes must not run inside the A-09 stage.
         "forbidden_nodes": [MEMBER_TENANT_NODE, SERVICE_NODE],
         "ai_run_allowed": False,
         "ai_run_required_count": 0,
     },
     "a14": {
-        "targets": list(A14_TARGETS),
+        "targets": [
+            M11_AI_RUN_NODE,
+            OUTREACH_MODULE,
+            RESEND_MODULE,
+            MEMBER_TENANT_NODE,
+            SERVICE_NODE,
+        ],
         "expected_files": set(A14_EXPECTED_FILES),
         "module_expected_nodes": {
             OUTREACH_MODULE: list(OUTREACH_MODULE_EXPECTED_NODES),
             RESEND_MODULE: list(RESEND_MODULE_EXPECTED_NODES),
         },
         "expected_nodes": list(A14_EXPECTED_NODES),
+        "expected_total": A14_EXPECTED_TOTAL,
+        # Stage 2 must never execute the Stage 1 A-09 login/worker probes.
         "forbidden_nodes": [MEMBER_NODE, WORKER_NODE],
         "ai_run_allowed": True,
         "ai_run_required_count": 1,
@@ -201,6 +238,7 @@ def _resolve_stage(stage: str) -> dict[str, object]:
         "expected_files": set(config["expected_files"]),  # type: ignore[arg-type]
         "module_expected_nodes": dict(config["module_expected_nodes"]),  # type: ignore[arg-type]
         "expected_nodes": list(config["expected_nodes"]),  # type: ignore[arg-type]
+        "expected_total": config["expected_total"],
         "forbidden_nodes": list(config["forbidden_nodes"]),  # type: ignore[arg-type]
         "ai_run_allowed": bool(config["ai_run_allowed"]),
         "ai_run_required_count": int(config["ai_run_required_count"]),  # type: ignore[arg-type]
@@ -263,6 +301,12 @@ def _enforce(parsed: dict[str, object], config: dict[str, object]) -> list[str]:
         problems.append(
             "stage must not execute the AI-run isolation node; "
             f"found {ai_run_matches}"
+        )
+
+    expected_total = config.get("expected_total")
+    if expected_total is not None and parsed.get("total") != expected_total:
+        problems.append(
+            f"expected {expected_total} executed testcases, saw {parsed.get('total')}"
         )
 
     skipped = list(parsed.get("skipped") or [])  # type: ignore[arg-type]

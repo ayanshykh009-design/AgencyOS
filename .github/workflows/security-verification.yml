@@ -8,6 +8,11 @@ name: Gate 0/A security verification
 # the security verification files, so normal development CI is untouched. The
 # dispatched/exact SHA is validated before any provisioning or testing happens.
 #
+# Disposable PostgreSQL 16 and Redis 7 are started by hand (no `services:`
+# block) so the database password is generated fresh inside the job and masked
+# before it is exported. Containers bind to runner-local ports and are removed
+# by an always-running teardown step.
+#
 # Permissions are kept at the minimum required by the job.
 
 on:
@@ -42,36 +47,11 @@ jobs:
       POSTGRES_USER: agencyos
       POSTGRES_DB: postgres
       APP_DB: agencyos
-      # Job-local only: the service is ephemeral and bound to the runner.
-      POSTGRES_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
-      TEST_REDIS_URL: redis://127.0.0.1:6379/0
       APP_ENV: test
       AI_ORG_DAILY_TOKEN_BUDGET: "1000000"
       AI_ORG_DAILY_COST_BUDGET_USD: "1000.0"
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: agencyos
-          POSTGRES_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
-          POSTGRES_DB: agencyos
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U agencyos"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+      POSTGRES_CONTAINER: gate0-postgres
+      REDIS_CONTAINER: gate0-redis
 
     steps:
       - name: Check out the exact requested tree
@@ -99,6 +79,63 @@ jobs:
           fi
           echo "Verified HEAD: $actual"
 
+      - name: Start disposable PostgreSQL 16 and Redis 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No tracing while handling the generated password.
+          set +x
+          pg_password="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+          # Register masking BEFORE the secret is used or exported.
+          echo "::add-mask::$pg_password"
+          redis_url="redis://127.0.0.1:6379/0"
+          echo "::add-mask::$redis_url"
+          {
+            echo "POSTGRES_PASSWORD=$pg_password"
+            echo "TEST_REDIS_URL=$redis_url"
+          } >> "$GITHUB_ENV"
+
+          docker run --detach --name "$POSTGRES_CONTAINER" \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_USER="$POSTGRES_USER" \
+            --env POSTGRES_PASSWORD="$pg_password" \
+            --env POSTGRES_DB="$APP_DB" \
+            --health-cmd "pg_isready -U $POSTGRES_USER -d $APP_DB" \
+            --health-interval 5s \
+            --health-timeout 5s \
+            --health-retries 12 \
+            postgres:16-alpine
+
+          docker run --detach --name "$REDIS_CONTAINER" \
+            --publish 127.0.0.1:6379:6379 \
+            --health-cmd "redis-cli ping" \
+            --health-interval 5s \
+            --health-timeout 5s \
+            --health-retries 12 \
+            redis:7-alpine
+
+          for service in "$POSTGRES_CONTAINER" "$REDIS_CONTAINER"; do
+            for _ in $(seq 1 30); do
+              status="$(docker inspect -f '{{.State.Health.Status}}' "$service" 2>/dev/null || echo starting)"
+              if [[ "$status" == "healthy" ]]; then
+                break
+              fi
+              if [[ "$status" == "unhealthy" ]]; then
+                docker logs "$service" >&2 || true
+                echo "$service reported unhealthy" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+            status="$(docker inspect -f '{{.State.Health.Status}}' "$service")"
+            if [[ "$status" != "healthy" ]]; then
+              docker logs "$service" >&2 || true
+              echo "$service did not become healthy (status: $status)" >&2
+              exit 1
+            fi
+            echo "$service is healthy"
+          done
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -117,18 +154,12 @@ jobs:
             "$RUNNER_TEMP/agencyos-secure" \
             --proof "$RUNNER_TEMP/protected-path-proof.json"
 
-      - name: Register ephemeral credential masking
-        if: always()
+      - name: Provision job-local member roles and disposable credentials
         shell: bash
         run: |
-          set -euo pipefail
-          echo "::add-mask::$POSTGRES_PASSWORD"
-          echo "::add-mask::$TEST_REDIS_URL"
-
-      - name: Provision job-local member roles and disposable credentials
-        env:
-          ADMIN_PASSWORD: gate0-${{ github.run_id }}-${{ github.run_attempt }}
-        run: python .github/security/provision_roles.py
+          set +x
+          export ADMIN_PASSWORD="$POSTGRES_PASSWORD"
+          python .github/security/provision_roles.py
 
       - name: Run explicit targeted security inventory only
         env:
@@ -189,3 +220,9 @@ jobs:
           path: ${{ runner.temp }}/security-evidence-redacted/security-test-summary.redacted.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Tear down disposable PostgreSQL and Redis
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f "$POSTGRES_CONTAINER" "$REDIS_CONTAINER" >/dev/null 2>&1 || true
